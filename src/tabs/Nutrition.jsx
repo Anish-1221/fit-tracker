@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine } from 'recharts'
-import { ACTIVITY, navyBodyFat, ftInToCm, todayKey, fmtDate, weeklyAverages, weekKey, addDays, goalTimeline, diffDays } from '../lib/calc'
+import { ACTIVITY, navyBodyFat, ftInToCm, todayKey, fmtDate, weeklyAverages, weekKey, addDays, goalTimeline, diffDays, goalProjection, setCalorieTarget } from '../lib/calc'
 import Physique from '../components/Physique'
 
 const METRICS = {
@@ -19,7 +19,7 @@ export default function Nutrition({ state, update, targets, showToast }) {
   if (!state.profile || editing) return <ProfileForm state={state} update={update} onDone={() => setEditing(false)} />
   return (
     <>
-      <Targets targets={targets} profile={state.profile} onEdit={() => setEditing(true)} />
+      <Targets state={state} update={update} showToast={showToast} targets={targets} profile={state.profile} onEdit={() => setEditing(true)} />
       <Timeline state={state} targets={targets} />
       <DailyLog state={state} update={update} targets={targets} />
       <Measurements state={state} update={update} showToast={showToast} />
@@ -48,7 +48,7 @@ function ProfileForm({ state, update, onDone }) {
     update((s) => ({
       ...s,
       profile: { ...(s.profile || {}), ...f, age: +f.age, weightKg: +f.weightKg, ft: +f.ft, inch: +f.inch, heightCm, neckCm: +f.neckCm, waistCm: +f.waistCm, hipCm: +f.hipCm, goalBodyFat: +f.goalBodyFat, bodyFat: +bf.toFixed(1), updated: todayKey() },
-      measurements: { ...s.measurements, [todayKey()]: { ...(s.measurements?.[todayKey()] || {}), neck: +f.neckCm, waist: +f.waistCm, hip: +f.hipCm || undefined, bodyfat: +bf.toFixed(1), weight: +f.weightKg } },
+      measurements: { ...s.measurements, [todayKey()]: { ...(s.measurements?.[todayKey()] || {}), neck: +f.neckCm, waist: +f.waistCm, hip: +f.hipCm || undefined, bodyfat: +bf.toFixed(1), weight: +(s.daily?.[todayKey()]?.weight || f.weightKg) } },
     }))
     onDone()
   }
@@ -81,36 +81,89 @@ function ProfileForm({ state, update, onDone }) {
 }
 
 // ---------- targets ----------
-function Targets({ targets: t, profile, onEdit }) {
+const LONG = { month: 'long', day: 'numeric', year: 'numeric' }
+const signed = (x, d = 2) => (x > 0 ? '+' : '') + x.toFixed(d)
+
+function Targets({ state, update, showToast, targets: t, profile, onEdit }) {
+  const g = useMemo(() => goalProjection(state, t), [state, t])
+  const [editCal, setEditCal] = useState(false)
+  const [kcal, setKcal] = useState('')
   if (!t) return null
+  const mm = g?.maintenance
+  const applyCal = (v) => {
+    update((s) => ({ ...s, profile: setCalorieTarget(s.profile, v) }))
+    setEditCal(false); setKcal('')
+    showToast(v ? `Calorie target ${v} from today` : 'Back to the formula target from today')
+  }
+  let goalMain = '-', goalSub = ''
+  if (g?.reached) { goalMain = 'Reached'; goalSub = 'Trend weight is at goal' }
+  else if (g?.date) { goalMain = fmtDate(g.date, LONG); goalSub = `about ${g.weeks} weeks` }
+  else if (g?.basis === 'stalled') { goalMain = 'Stalled'; goalSub = 'trend is flat' }
+  else goalSub = 'needs 2 weeks of weigh-ins'
   return (
     <section className="card">
       <div className="card-head"><h2>Daily targets</h2><button className="btn sm ghost" onClick={onEdit}>Edit profile</button></div>
       <div className="stat-row">
-        <div><div className="eyebrow">Calories</div><div className="stat accent">{t.calories}<small>kcal</small></div></div>
+        <div><div className="eyebrow">Calories{t.custom ? ' (custom)' : ''}</div><div className="stat accent">{t.calories}<small>kcal</small></div></div>
         <div><div className="eyebrow">Protein</div><div className="stat teal">{t.protein}<small>g</small></div></div>
         <div><div className="eyebrow">Carbs</div><div className="stat">{t.carbs}<small>g</small></div></div>
         <div><div className="eyebrow">Fat</div><div className="stat">{t.fat}<small>g</small></div></div>
-        <div><div className="eyebrow">Steps</div><div className="stat">{(t.steps / 1000).toFixed(0)}k<small>/ {(t.absDaySteps / 1000).toFixed(0)}k abs day</small></div></div>
+        <div><div className="eyebrow">Steps</div><div className="stat">{(t.steps / 1000).toFixed(0)}k</div></div>
       </div>
       <div className="divider" />
       <div className="stat-row">
         <div><div className="eyebrow">Body fat now</div><div className="stat">{t.bfNow?.toFixed(1)}<small>%</small></div></div>
         <div><div className="eyebrow">Goal</div><div className="stat">{t.goalBf}<small>%</small></div></div>
         <div><div className="eyebrow">Goal weight</div><div className="stat">{t.goalWeight?.toFixed(1)}<small>kg</small></div></div>
-        <div><div className="eyebrow">Pace</div><div className="stat">{(t.rate * 100).toFixed(2)}<small>% / wk</small></div></div>
-        <div><div className="eyebrow">Time to goal</div><div className="stat">{t.weeksToGoal ?? '-'}<small>weeks</small></div></div>
+        <div><div className="eyebrow">4-week trend</div><div className="stat">{g?.trend ? signed(g.trend.perWeek) : '-'}<small>kg / wk</small></div></div>
+      </div>
+      <div className="note" style={{ marginTop: 12 }}>
+        <div className="eyebrow">Time to goal</div>
+        <div style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>{goalMain}</div>
+        {goalSub && <div className="small faint" style={{ marginBottom: 4 }}>{goalSub}</div>}
+        <div className="tiny faint" style={{ lineHeight: 1.5 }}>
+          {g?.basis === 'trend' && `From your actual trend: ${signed(g.perWeek)} kg/week over the last 4 weeks (${g.trend.n} weigh-ins), trend weight ${g.trend.trendWeight.toFixed(1)} kg. Updates every time you log a weight.`}
+          {g?.basis === 'plan' && `Your weight has been flat for 4 weeks, so this assumes you average ${t.calories} kcal from now: against your measured maintenance of ${mm.kcal}, that is about ${signed(g.perWeek)} kg/week. Provisional: this switches to your real trend once the scale starts moving.`}
+          {g?.basis === 'stalled' && (mm ? `Your 4-week trend is ${signed(g.trend.perWeek)} kg/week and your target of ${t.calories} is at or above your measured maintenance (${mm.kcal}), so there is no date to show. Lower the target below.` : `Your 4-week trend is ${g.trend ? signed(g.trend.perWeek) : '0'} kg/week. Log calories on most days so the app can measure your maintenance.`)}
+          {(!g || g.basis === 'none') && 'Log your morning weight on most days; a date appears once there are 10 weigh-ins across 2 weeks.'}
+        </div>
+      </div>
+      <div className="note" style={{ marginTop: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', alignItems: 'baseline' }}>
+          <div>
+            <div className="eyebrow">Maintenance</div>
+            <div className="small">From your logs: <b>{mm ? `${mm.kcal.toLocaleString()} kcal` : 'not enough data yet'}</b> <span className="faint">· formula: {t.maintenance.toLocaleString()}</span></div>
+          </div>
+          {!editCal && <button className="btn sm ghost" onClick={() => { setKcal(String(t.calories)); setEditCal(true) }}>Set calorie target</button>}
+        </div>
+        {mm && <div className="tiny faint" style={{ marginTop: 4, lineHeight: 1.5 }}>Last 4 weeks: you averaged {mm.avgIntake.toLocaleString()} kcal on {mm.logs} logged days and your weight moved {signed(mm.trend.perWeek)} kg/week. Eating about 250 to 400 below this number loses roughly 0.25 to 0.35 kg a week.</div>}
+        {editCal && (
+          <div style={{ marginTop: 10 }}>
+            <div className="input-row" style={{ gap: 8 }}>
+              <input className="input mono" type="number" step="50" value={kcal} onChange={(e) => setKcal(e.target.value)} style={{ maxWidth: 140 }} />
+              <span className="unit">kcal / day</span>
+            </div>
+            <div className="btn-row" style={{ marginTop: 10 }}>
+              <button className="btn sm primary" disabled={!(+kcal >= 1200)} onClick={() => applyCal(+kcal)}>Use from today</button>
+              {t.custom && <button className="btn sm ghost" onClick={() => applyCal(null)}>Back to formula ({t.formulaCalories})</button>}
+              <button className="btn sm ghost" onClick={() => setEditCal(false)}>Cancel</button>
+            </div>
+            <p className="tiny faint" style={{ marginTop: 8 }}>Applies from today onward. Earlier days on the Streak calendar keep the target they had. Protein stays the same; fat and carbs rescale.</p>
+          </div>
+        )}
       </div>
       <details style={{ marginTop: 14 }}>
         <summary className="small accent">How these are calculated</summary>
         <div className="note" style={{ marginTop: 10, lineHeight: 1.6 }}>
           <b>Resting energy (BMR) {t.BMR} kcal</b>: Mifflin-St Jeor equation, the most accurate of the common formulas in validation studies. <br />
-          <b>Maintenance {t.maintenance} kcal</b>: BMR x activity multiplier ({ACTIVITY.find((a) => a.key === profile.activity)?.mult}) plus a 150 kcal average for the lifting program. <br />
-          <b>Deficit {t.deficit} kcal</b>: sized so you lose about {(t.rate * 100).toFixed(2)}% of bodyweight per week. Helms, Aragon and Fitschen (2014) found 0.5 to 1% per week maximises muscle retention while dieting; the pace is set higher when you are further from goal and eases as you get close. Capped at 25% of maintenance and never below BMR. <br />
-          <b>Protein {t.protein} g</b>: 2.5 g per kg of lean mass (you carry about {t.lbm.toFixed(1)} kg). The 2014 Helms review recommends 2.3 to 3.1 g/kg lean mass in a deficit; Morton et al. (2018) found gains plateau past about 1.6 to 2.2 g/kg bodyweight when not dieting. Higher protein also preserves muscle and keeps you fuller. <br />
-          <b>Fat {t.fat} g</b>: 25% of calories, inside the recommended 15 to 30% band for hormone health. <b>Carbs {t.carbs} g</b> fill the rest to fuel training. <br />
-          <b>Steps</b>: Paluch et al. (2022, Lancet Public Health) found health benefits plateau near 8,000 to 10,000 steps for adults under 60, so the target stays in that band (9,000 to 11,000, +2,000 on abs day). More steps burn more, but the deficit already handles fat loss, and a step goal that adds stress hurts recovery for no meaningful return. Set your own number in the profile if you prefer; an override applies to every day, abs day included. <br />
-          <b>Goal weight</b> assumes lean mass stays constant: lean mass / (1 - goal body fat). As a beginner you may add muscle at the same time, so the scale can move slower than this while you still get leaner. Re-measure weekly and trust the tape and the weekly averages over any single day.
+          <b>Formula maintenance {t.maintenance} kcal</b>: BMR x activity multiplier ({ACTIVITY.find((a) => a.key === profile.activity)?.mult}) plus a 150 kcal average for the lifting program. Formulas can be off by 10 to 20% for an individual, which is why the app also measures maintenance from your logs. <br />
+          <b>Maintenance from your logs</b>: average logged calories over the last 28 days minus the energy in your weight change (about 7,700 kcal per kg). If you averaged 1,750 kcal and lost 0.3 kg a week, you burn about 1,750 + 0.3 x 7,700 / 7 = 2,080. It reflects your real activity and any consistent under-logging. Water shifts (a salty weekend, a new medication, a hard leg day) can skew it by 100 to 200 kcal for a couple of weeks, so treat it as a guide, not an exact number. <br />
+          <b>Calories</b>: {t.custom ? `your custom target of ${t.calories} (the formula would give ${t.formulaCalories}).` : `formula maintenance minus a deficit sized for about ${(t.rate * 100).toFixed(2)}% of bodyweight per week (Helms, Aragon and Fitschen 2014: 0.5 to 1% per week preserves muscle best), capped at 25% of maintenance and never below BMR.`} <br />
+          <b>Time to goal</b>: a straight line fitted through every morning weigh-in from the last 28 days gives your trend weight and your actual rate. A fitted line is much steadier than comparing two days (daily weight swings 0.5 to 1.5 kg) but still reacts within a month. Date = today + (trend weight - goal weight) / weekly rate. If the trend is flat, the app estimates from your calorie target against measured maintenance instead, and says so. <br />
+          <b>Protein {t.protein} g</b>: 2.5 g per kg of lean mass (you carry about {t.lbm.toFixed(1)} kg). Helms 2014 recommends 2.3 to 3.1 g/kg lean mass in a deficit; Morton et al. (2018) found gains plateau past about 1.6 to 2.2 g/kg bodyweight when not dieting. <br />
+          <b>Fat {t.fat} g</b>: 25% of calories, inside the recommended 15 to 30% band. <b>Carbs {t.carbs} g</b> fill the rest to fuel training. <br />
+          <b>Steps</b>: Paluch et al. (2022, Lancet Public Health) found health benefits plateau near 8,000 to 10,000 steps for adults under 60. Set your own number in the profile if you prefer. <br />
+          <b>Goal weight</b> assumes lean mass stays constant: lean mass / (1 - goal body fat). As a beginner you may add muscle at the same time, so the scale can move slower while you still get leaner.
         </div>
       </details>
     </section>
@@ -140,9 +193,9 @@ function Timeline({ state, targets }) {
       {g.original && row('Original target date', g.original.date, `Planned on ${fmtDate(g.original.from)} at about ${g.original.rate.toFixed(2)} kg/week`)}
       {g.weight
         ? row('Projected from weight trend', g.weight.date,
-            g.weight.perWeek < -0.05 ? `Weekly averages over the last ${g.weight.weeks} logged weeks: ${g.weight.perWeek.toFixed(2)} kg/week` : `Weekly average is flat or rising (${g.weight.perWeek >= 0 ? '+' : ''}${g.weight.perWeek.toFixed(2)} kg/week), no projection`,
+            g.weight.perWeek < -0.05 ? `Line through ${g.weight.n} weigh-ins in the last 4 weeks: ${g.weight.perWeek.toFixed(2)} kg/week` : `4-week trend is flat or rising (${g.weight.perWeek >= 0 ? '+' : ''}${g.weight.perWeek.toFixed(2)} kg/week), no projection`,
             delta(g.weight.date))
-        : row('Projected from weight trend', null, 'Needs 3 weeks with at least 3 weigh-ins each')}
+        : row('Projected from weight trend', null, 'Needs 10 weigh-ins across 2+ weeks')}
       {g.bodyfat
         ? row('Projected from body fat trend', g.bodyfat.date,
             g.bodyfat.perWeek < -0.05 ? `Last measurements: ${g.bodyfat.perWeek.toFixed(2)} points/week` : 'Body fat estimate is flat, no projection',

@@ -81,6 +81,10 @@ export function computeTargets(p) {
   deficit = Math.min(deficit, Math.round(maintenance * 0.25))
   let calories = maintenance - deficit
   calories = Math.max(calories, Math.round(BMR))
+  const formulaCalories = calories
+  // A custom target (set from the Nutrition tab) replaces the formula number.
+  const custom = p.calorieTarget ? Math.round(+p.calorieTarget) : null
+  if (custom) { calories = custom; deficit = maintenance - calories }
 
   // Protein: Helms 2014 recommends 2.3-3.1 g/kg of lean mass in a deficit;
   // Morton 2018 found gains plateau around 1.6-2.2 g/kg bodyweight when not
@@ -96,7 +100,7 @@ export function computeTargets(p) {
   const weeksToGoal = goalWeight && weeklyLossKg > 0 ? Math.ceil((p.weightKg - goalWeight) / weeklyLossKg) : null
 
   return {
-    BMR: Math.round(BMR), TDEE: Math.round(TDEE), maintenance, deficit, calories,
+    BMR: Math.round(BMR), TDEE: Math.round(TDEE), maintenance, deficit, calories, formulaCalories, custom,
     protein, fat, carbs, lbm, bfNow, goalBf, gap, rate, goalWeight, weeksToGoal,
     steps: p.stepsOverride ? +p.stepsOverride : stepTarget(gap),
     absDaySteps: p.stepsOverride ? +p.stepsOverride : stepTarget(gap) + 2000,
@@ -241,7 +245,82 @@ export function computeTargetsAt(state, dateKey) {
   const latestWeight = weeks.length ? weeks[weeks.length - 1].weight : state.profile.weightKg
   const ms = Object.keys(state.measurements || {}).filter((k) => k <= dateKey && state.measurements[k].bodyfat != null).sort()
   const latestBf = ms.length ? state.measurements[ms[ms.length - 1]].bodyfat : state.profile.bodyFat
-  return computeTargets({ ...state.profile, weightKg: latestWeight || state.profile.weightKg, bodyFat: latestBf })
+  return computeTargets({ ...state.profile, weightKg: latestWeight || state.profile.weightKg, bodyFat: latestBf, calorieTarget: calorieTargetAt(state.profile, dateKey) })
+}
+
+// Custom calorie targets are stored with the date they start, so changing the
+// target never rescores earlier days. kcal null means back to the formula.
+export function calorieTargetAt(profile, dateKey) {
+  let cur = null
+  for (const c of [...(profile?.calorieHistory || [])].sort((a, b) => (a.from < b.from ? -1 : 1))) if (c.from <= dateKey) cur = c.kcal
+  return cur
+}
+export function setCalorieTarget(profile, kcal, from = todayKey()) {
+  const hist = (profile.calorieHistory || []).filter((c) => c.from < from)
+  return { ...profile, calorieHistory: [...hist, { from, kcal: kcal ? Math.round(kcal) : null }] }
+}
+
+// ---------- trend from the logs ----------
+// Weight trend: least-squares line through every morning weigh-in of the last
+// 28 days. A line through four weeks of daily readings is far steadier than
+// comparing two single days or two weekly averages (daily weight swings 0.5 to
+// 1.5 kg with water and food), yet it still reacts within a month when
+// something changes. Needs 10+ weigh-ins spanning 14+ days.
+export function weightTrend(daily, untilKey = todayKey(), days = 28) {
+  const start = addDays(untilKey, -(days - 1))
+  const pts = Object.entries(daily || {})
+    .filter(([k, v]) => k >= start && k <= untilKey && +v.weight > 0)
+    .map(([k, v]) => ({ x: diffDays(start, k), y: +v.weight }))
+  if (pts.length < 10) return null
+  const xs = pts.map((p) => p.x)
+  const span = Math.max(...xs) - Math.min(...xs)
+  if (span < 14) return null
+  const k = slope(pts)
+  if (k == null) return null
+  const mx = xs.reduce((a, b) => a + b, 0) / pts.length
+  const my = pts.reduce((a, p) => a + p.y, 0) / pts.length
+  const trendWeight = my + k * (diffDays(start, untilKey) - mx)
+  return { perWeek: k * 7, perDay: k, trendWeight, n: pts.length, span, from: start, to: untilKey, days }
+}
+
+// Maintenance measured from the logs (energy balance): average logged intake
+// minus the energy in the weight change. Losing 0.3 kg/week on 1,750 kcal
+// means you burn about 1,750 + 0.3 x 7700 / 7 = 2,080. This captures your real
+// activity and any consistent logging gap, which a formula cannot. Needs the
+// weight trend plus 14+ days of logged calories in the same 28 days.
+export function measuredMaintenance(daily, untilKey = todayKey(), days = 28) {
+  const t = weightTrend(daily, untilKey, days)
+  if (!t) return null
+  const cals = Object.entries(daily || {}).filter(([k, v]) => k >= t.from && k <= untilKey && +v.calories > 0).map(([, v]) => +v.calories)
+  if (cals.length < 14) return null
+  const avgIntake = cals.reduce((a, b) => a + b, 0) / cals.length
+  return { kcal: Math.round(avgIntake - t.perDay * 7700), avgIntake: Math.round(avgIntake), logs: cals.length, trend: t }
+}
+
+// Time to goal. Uses the actual 28-day trend when you are losing; if the trend
+// is flat or rising, falls back to what the current calorie target should do
+// against your measured maintenance, and says so.
+export function goalProjection(state, targets, today = todayKey()) {
+  if (!targets?.goalWeight) return null
+  const goal = targets.goalWeight
+  const t = weightTrend(state.daily, today)
+  const mm = measuredMaintenance(state.daily, today)
+  const out = { goal, trend: t, maintenance: mm }
+  if (t && t.trendWeight <= goal) return { ...out, reached: true }
+  if (t && t.perWeek <= -0.05) {
+    const weeks = (t.trendWeight - goal) / -t.perWeek
+    return { ...out, basis: 'trend', perWeek: t.perWeek, weeks: Math.ceil(weeks), date: addDays(today, Math.round(weeks * 7)) }
+  }
+  if (mm) {
+    const perWeek = -((mm.kcal - targets.calories) * 7) / 7700
+    if (perWeek <= -0.05) {
+      const from = t ? t.trendWeight : null
+      const weeks = from != null ? (from - goal) / -perWeek : null
+      if (weeks != null) return { ...out, basis: 'plan', perWeek, weeks: Math.ceil(weeks), date: addDays(today, Math.round(weeks * 7)) }
+    }
+    return { ...out, basis: 'stalled', perWeek: t?.perWeek ?? null }
+  }
+  return { ...out, basis: t ? 'stalled' : 'none', perWeek: t?.perWeek ?? null }
 }
 
 // Day score for the calendar, judged against that day's own targets.
@@ -412,16 +491,13 @@ export function goalTimeline(state, targets) {
     const t0 = computeTargetsAt(state, ms[0])
     if (t0?.weeksToGoal != null) out.original = { from: ms[0], date: addDays(ms[0], t0.weeksToGoal * 7), rate: t0.rate * t0.lbm / (1 - t0.bfNow / 100) }
   }
-  // Weight trend
-  const weeks = weeklyAverages(state.daily).filter((w) => w.weight != null && w.days >= 3).slice(-6)
-  if (weeks.length >= 3) {
-    const pts = weeks.map((w) => ({ x: diffDays(weeks[0].week, w.week) / 7, y: w.weight }))
-    const k = slope(pts)
-    const last = weeks[weeks.length - 1]
-    out.weight = { perWeek: k, weeks: weeks.length, from: weeks[0].week, latest: last.weight }
-    if (k != null && k < -0.05 && targets.goalWeight) {
-      const left = Math.max(0, last.weight - targets.goalWeight)
-      out.weight.date = addDays(addDays(last.week, 3), Math.round((left / -k) * 7))
+  // Weight trend: same 28-day line as the Time to goal stat.
+  const tr = weightTrend(state.daily, today)
+  if (tr) {
+    out.weight = { perWeek: tr.perWeek, n: tr.n, from: tr.from, latest: tr.trendWeight }
+    if (tr.perWeek < -0.05 && targets.goalWeight) {
+      const left = Math.max(0, tr.trendWeight - targets.goalWeight)
+      out.weight.date = addDays(today, Math.round((left / -tr.perWeek) * 7))
     }
   }
   // Body-fat trend

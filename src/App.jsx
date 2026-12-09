@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { loadLocal, saveLocal, loadSettings, saveSettings, pullGist, pushGist, findOrCreateGist, mergeStates, recoverFromHistory } from './lib/storage'
-import { buildSchedule, computeTargets, weeklyAverages } from './lib/calc'
+import { buildSchedule, computeTargetsAt, todayKey } from './lib/calc'
 import Today from './tabs/Today'
 import Nutrition from './tabs/Nutrition'
 import Calendar from './tabs/Calendar'
@@ -118,14 +118,9 @@ export default function App() {
 
   // Targets follow the most recent weekly average weight and the latest
   // measured body fat, so they adjust as you progress.
-  const targets = useMemo(() => {
-    if (!state.profile) return null
-    const weeks = weeklyAverages(state.daily).filter((w) => w.weight != null)
-    const latestWeight = weeks.length ? weeks[weeks.length - 1].weight : state.profile.weightKg
-    const ms = Object.keys(state.measurements || {}).sort()
-    const latestBf = ms.length ? state.measurements[ms[ms.length - 1]].bodyfat : null
-    return computeTargets({ ...state.profile, weightKg: latestWeight || state.profile.weightKg, bodyFat: latestBf ?? state.profile.bodyFat })
-  }, [state.profile, state.daily, state.measurements])
+  // Same calculation the Streak calendar uses for today, including a custom
+  // calorie target if one is in effect.
+  const targets = useMemo(() => (state.profile ? computeTargetsAt(state, todayKey()) : null), [state.profile, state.daily, state.measurements])
   const schedule = useMemo(() => buildSchedule(state), [state])
 
   const ctx = { state, update, targets, schedule, settings, setSettings, showToast, setTab, sync, flushNow: () => { clearTimeout(pushTimer.current); doPush() } }
