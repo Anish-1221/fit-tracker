@@ -186,7 +186,8 @@ export default function Today({ state, update, schedule, targets, showToast, flu
             <div className="eyebrow">{dateKey === todayKey() ? 'Today' : fmtDate(dateKey, { weekday: 'long', month: 'short', day: 'numeric' })}</div>
             <h1 style={{ marginTop: 4 }}>{day?.label || 'No session'}</h1>
             <p className="muted small" style={{ marginTop: 6 }}>
-              {info?.status === 'done' && 'Logged. Nice work.'}
+              {info?.status === 'done' && (info.madeUpOn ? `Made up on ${fmtDate(info.madeUpOn)}, so this day counts as done.` : 'Logged. Nice work.')}
+              {info?.makeUpFor && ` The session logged today made up ${fmtDate(info.makeUpFor)}'s ${DAYS[state.workouts?.[dateKey]?.day]?.label}.`}
               {info?.status === 'missed' && 'This session was missed. It stays here until you log it or skip it.'}
               {info?.status === 'planned' && day?.kind === 'lift' && `${dayExercises(slot, state).length} exercises, ${dayExercises(slot, state).reduce((a, id) => a + exDef(id).sets, 0)} working sets.`}
               {info?.status === 'planned' && day?.kind === 'abs' && `Short core session plus cardio. Aim for ${stepGoal.toLocaleString()} steps today.`}

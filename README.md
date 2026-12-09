@@ -70,7 +70,7 @@ Rules of the cycle:
 - "Skip session" moves the cycle forward without logging anything. "Undo skip" reverses it.
 - Logging a session on a rest day counts as an extra session and also moves the cycle forward.
 - "Reset cycle start" on the Plan tab lets you re-anchor the loop; logged sessions are kept.
-- **Cycle modes** (Plan tab → Your data): "Cycle waits and shifts" (default) pauses on a missed session and slides everything. "Fixed weekly calendar" pins each weekday's session permanently: a missed session stays missed, nothing slides, and the Recording picker on the Workout tab lets you log any session on any day (for example, a missed upper on a rest day).
+- **Cycle modes** (Plan tab → Your data): "Cycle waits and shifts" (default) pauses on a missed session and slides everything. "Fixed weekly calendar" pins each weekday's session permanently: a missed session stays missed, nothing slides, and the Recording picker on the Workout tab lets you log any session on any day (for example, a missed upper on a rest day). A missed session done within 2 days counts for the day it was scheduled ("made up" on the Streak calendar), as long as it is the same session; each logged session counts for one day only. A different session logged on a lifting day still counts for that day, and one logged on a rest day is a bonus.
 
 ### The cycle dial
 The ring with seven segments shows where you are in the loop. Teal segments are done, amber is today, thin grey segments are rest days. Below it, "Next:" previews the coming week assuming you train on schedule.
@@ -114,7 +114,7 @@ Shows latest value, change vs previous session, session count and a line chart.
 Sex, age, weight (kg), height (ft, in), activity outside the gym, neck, waist and hip (cm), optional body fat override, goal body fat %. Saving computes targets and seeds the first weekly measurement. Edit any time with "Edit profile".
 
 ### Daily targets card
-Calories, protein, carbs, fat, steps, current body fat, goal, goal weight, loss pace, estimated weeks to goal. "How these are calculated" explains every number with the source study.
+Calories, protein, carbs, fat, steps, current body fat, goal, goal weight, 4-week weight trend, time to goal as a date (from a line fitted through the last 28 days of weigh-ins; if the trend is flat, from your calorie target against measured maintenance), and maintenance measured from your logs next to the formula estimate. "Set calorie target" overrides the formula from the day you set it; earlier days keep their targets. "How these are calculated" explains every number with the source study.
 
 Targets are live: they recompute from your **latest weekly average weight** and your **latest saved body fat**. You do not need to re-enter your weight in the profile.
 

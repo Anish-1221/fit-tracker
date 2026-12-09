@@ -91,7 +91,7 @@ export default function Calendar({ state, schedule }) {
 
       <section className="card">
         <div className="card-head"><h2>{fmtDate(sel, { weekday: 'long', month: 'short', day: 'numeric' })}</h2>
-          {selSched && <span className="chip">{DAYS[selSched.slot]?.label} {selSched.status !== 'rest' && selSched.status !== 'planned' ? '- ' + selSched.status : ''}</span>}
+          {selSched && <span className="chip">{DAYS[selSched.slot]?.label} {selSched.madeUpOn ? '- made up ' + fmtDate(selSched.madeUpOn) : selSched.status !== 'rest' && selSched.status !== 'planned' ? '- ' + selSched.status : ''}</span>}
         </div>
         {selScore.checks.length === 0 ? <p className="muted small">No targets for this day.</p> : (
           <table>
@@ -99,7 +99,7 @@ export default function Calendar({ state, schedule }) {
               {selScore.checks.map((c) => {
                 const d = state.daily?.[sel] || {}
                 const goal = c.key === 'hair' ? 'all habits' : c.key === 'calories' ? tg.calories + ' kcal' : c.key === 'protein' ? tg.protein + ' g' : c.key === 'steps' ? (selSched?.slot === 'abs' ? tg.absDaySteps : tg.steps).toLocaleString() : DAYS[selSched?.slot]?.label
-                const val = c.key === 'hair' ? (c.ok ? 'done' : c.empty ? '-' : 'partial') : c.key === 'workout' ? (selSched?.status === 'done' ? 'logged' : selSched?.status) : d[c.key] ? (+d[c.key]).toLocaleString() : '-'
+                const val = c.key === 'hair' ? (c.ok ? 'done' : c.empty ? '-' : 'partial') : c.key === 'workout' ? (selSched?.madeUpOn ? 'made up ' + fmtDate(selSched.madeUpOn) : selSched?.status === 'done' ? 'logged' : selSched?.status) : d[c.key] ? (+d[c.key]).toLocaleString() : '-'
                 return <tr key={c.key}><td>{LABELS[c.key]}<div className="tiny faint">goal {goal}</div></td><td className="num">{val}</td><td className="num"><span className={'chip ' + (c.ok ? 'teal' : c.empty ? '' : 'rose')}>{c.ok ? 'hit' : c.empty ? 'not logged' : 'missed'}</span></td></tr>
               })}
             </tbody>

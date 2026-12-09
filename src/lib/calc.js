@@ -167,6 +167,10 @@ export function buildSchedule(state, untilKey) {
 // Fixed weekly mode: each calendar day has its slot, forever. A missed
 // session stays missed (log it later on any day via the session picker);
 // nothing shifts.
+// A missed session done again within this many days counts for the day it
+// was scheduled (fixed weekly mode only).
+export const MAKEUP_DAYS = 2
+
 function buildFixedSchedule(state, untilKey) {
   const start = state.cycle.startDate
   const si = state.cycle.startIndex || 0
@@ -174,16 +178,41 @@ function buildFixedSchedule(state, untilKey) {
   const byDate = {}
   const end = untilKey || todayKey()
   const last = diffDays(start, end) >= 0 ? end : start
-  let d = start
-  while (diffDays(d, last) >= 0) {
-    const slot = CYCLE[(si + diffDays(start, d)) % CYCLE.length]
+  // Every logged session is credited to exactly one scheduled day:
+  // 1. its own day, if that day was scheduled for the same session;
+  // 2. otherwise the earliest missed day scheduled for that same session up to
+  //    MAKEUP_DAYS earlier (a make-up: e.g. Friday's Upper 2 done on Saturday);
+  // 3. otherwise its own day if that was a lifting day (a swapped session), or
+  //    an extra session on a rest day.
+  const slotOf = (k) => CYCLE[(si + diffDays(start, k)) % CYCLE.length]
+  const dates = []
+  for (let d = start; diffDays(d, last) >= 0; d = addDays(d, 1)) dates.push(d)
+  const logs = dates.filter((k) => state.workouts?.[k])
+  const creditFor = {} // scheduled day -> day it was actually done
+  const used = new Set()
+  logs.forEach((k) => { if (slotOf(k) === state.workouts[k].day) { creditFor[k] = k; used.add(k) } })
+  logs.forEach((k) => {
+    if (used.has(k)) return
+    const day = state.workouts[k].day
+    for (let n = MAKEUP_DAYS; n >= 1; n--) {
+      const m = addDays(k, -n)
+      if (m < start || creditFor[m] || skipped.has(m) || slotOf(m) !== day) continue
+      creditFor[m] = k; used.add(k); break
+    }
+  })
+  logs.forEach((k) => { if (!used.has(k) && slotOf(k) !== 'rest' && !creditFor[k]) { creditFor[k] = k; used.add(k) } })
+  for (const d of dates) {
+    const slot = slotOf(d)
     const logged = state.workouts?.[d]
-    if (logged) byDate[d] = { slot: logged.day, status: 'done', extra: slot === 'rest' }
-    else if (slot === 'rest') byDate[d] = { slot, status: 'rest' }
-    else if (skipped.has(d)) byDate[d] = { slot, status: 'skipped' }
-    else if (d !== last) byDate[d] = { slot, status: 'missed' }
+    if (creditFor[d]) {
+      const by = creditFor[d]
+      byDate[d] = { slot: state.workouts[by].day, status: 'done', ...(by !== d ? { madeUpOn: by } : {}) }
+    } else if (slot === 'rest') {
+      if (logged && !used.has(d)) byDate[d] = { slot: logged.day, status: 'done', extra: true }
+      else byDate[d] = { slot, status: 'rest', ...(logged ? { makeUpFor: Object.keys(creditFor).find((m) => creditFor[m] === d) } : {}) }
+    } else if (skipped.has(d)) byDate[d] = { slot, status: 'skipped' }
+    else if (d !== last) byDate[d] = { slot, status: 'missed', ...(logged ? { makeUpFor: Object.keys(creditFor).find((m) => creditFor[m] === d) } : {}) }
     else byDate[d] = { slot, status: 'planned' }
-    d = addDays(d, 1)
   }
   const upcoming = []
   let dd = addDays(last, 1)
