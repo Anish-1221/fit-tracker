@@ -67,9 +67,10 @@ export function computeTargets(p) {
   const BMR = bmr(p)
   const act = ACTIVITY.find((a) => a.key === p.activity) || ACTIVITY[1]
   const TDEE = BMR * act.mult
-  // Lifting adds roughly 200-300 kcal per session; over a 7-day cycle with
-  // 4 lifting days plus an abs day we add a modest daily average.
-  const training = 150
+  // The activity multiplier already includes regular exercise, so adding a
+  // separate lifting allowance double-counted it. Days before FORMULA_V2 keep
+  // the old +150 so past streak days are not rescored.
+  const training = p.trainingKcal ?? 0
   const maintenance = Math.round(TDEE + training)
 
   const lbm = bfNow != null ? p.weightKg * (1 - bfNow / 100) : p.weightKg * 0.8
@@ -274,19 +275,62 @@ export function computeTargetsAt(state, dateKey) {
   const latestWeight = weeks.length ? weeks[weeks.length - 1].weight : state.profile.weightKg
   const ms = Object.keys(state.measurements || {}).filter((k) => k <= dateKey && state.measurements[k].bodyfat != null).sort()
   const latestBf = ms.length ? state.measurements[ms[ms.length - 1]].bodyfat : state.profile.bodyFat
-  return computeTargets({ ...state.profile, weightKg: latestWeight || state.profile.weightKg, bodyFat: latestBf, calorieTarget: calorieTargetAt(state.profile, dateKey) })
+  const base = { ...state.profile, weightKg: latestWeight || state.profile.weightKg, bodyFat: latestBf, trainingKcal: dateKey < FORMULA_V2 ? 150 : 0 }
+  const entry = calorieEntryAt(state.profile, dateKey)
+  if (entry?.auto) {
+    const a = autoTargetAt(state, entry, dateKey)
+    return { ...computeTargets({ ...base, calorieTarget: a.kcal }), auto: a }
+  }
+  return computeTargets({ ...base, calorieTarget: entry?.kcal ?? null })
 }
+export const FORMULA_V2 = '2026-12-09'
 
-// Custom calorie targets are stored with the date they start, so changing the
-// target never rescores earlier days. kcal null means back to the formula.
-export function calorieTargetAt(profile, dateKey) {
+// Calorie targets are stored with the date they start, so changing the target
+// never rescores earlier days. Each entry is a fixed number, back to the
+// formula (kcal null), or auto-adjust starting from a number (auto: true).
+export function calorieEntryAt(profile, dateKey) {
   let cur = null
-  for (const c of [...(profile?.calorieHistory || [])].sort((a, b) => (a.from < b.from ? -1 : 1))) if (c.from <= dateKey) cur = c.kcal
+  for (const c of [...(profile?.calorieHistory || [])].sort((a, b) => (a.from < b.from ? -1 : 1))) if (c.from <= dateKey) cur = c
   return cur
 }
-export function setCalorieTarget(profile, kcal, from = todayKey()) {
+export const calorieTargetAt = (profile, dateKey) => calorieEntryAt(profile, dateKey)?.kcal ?? null
+export function setCalorieTarget(profile, kcal, from = todayKey(), auto = false) {
   const hist = (profile.calorieHistory || []).filter((c) => c.from < from)
-  return { ...profile, calorieHistory: [...hist, { from, kcal: kcal ? Math.round(kcal) : null }] }
+  return { ...profile, calorieHistory: [...hist, { from, kcal: kcal ? Math.round(kcal) : null, ...(auto && kcal ? { auto: true } : {}) }] }
+}
+
+// Auto-adjust: every 14 days from the start, compare the current target with
+// what the logs say is needed: measured maintenance minus a deficit for about
+// 0.5% of bodyweight a week (less when close to goal). Move toward it by at
+// most 100 kcal per review, never below BMR and never above formula
+// maintenance. Each review uses only data from before it, so earlier days keep the
+// target they had. Too little data (under 14 calorie logs or 10 weigh-ins in
+// the 4 weeks before a review) leaves the target unchanged.
+export const AUTO_STEP_DAYS = 14
+export const AUTO_MAX_STEP = 100
+export function autoTargetAt(state, entry, dateKey) {
+  const p = state.profile
+  let kcal = entry.kcal
+  const reviews = []
+  for (let c = addDays(entry.from, AUTO_STEP_DAYS); c <= dateKey; c = addDays(c, AUTO_STEP_DAYS)) {
+    const mm = measuredMaintenance(state.daily, addDays(c, -1))
+    if (!mm) { reviews.push({ date: c, from: kcal, to: kcal, reason: 'not enough logs' }); continue }
+    const w = mm.trend.trendWeight
+    const ms = Object.keys(state.measurements || {}).filter((k) => k < c && state.measurements[k].bodyfat != null).sort()
+    const bf = ms.length ? state.measurements[ms[ms.length - 1]].bodyfat : p.bodyFat
+    const rate = Math.min(lossRate(bf - (p.goalBodyFat ?? bf)), 0.005)
+    // Never more than 20% below measured maintenance, and if the last 4 weeks
+    // lost faster than 0.75% of bodyweight a week, ease off instead.
+    const tooFast = mm.trend.perWeek < -0.0075 * w
+    const want = tooFast ? kcal + AUTO_MAX_STEP : Math.max(mm.kcal - (rate * w * 7700) / 7, mm.kcal * 0.8)
+    const floor = Math.round(bmr({ ...p, weightKg: w }))
+    const ceil = Math.max(computeTargets({ ...p, weightKg: w, bodyFat: bf, trainingKcal: 0 }).maintenance, floor)
+    let next = kcal + Math.max(-AUTO_MAX_STEP, Math.min(AUTO_MAX_STEP, want - kcal))
+    next = Math.round(Math.min(ceil, Math.max(floor, next)) / 10) * 10
+    reviews.push({ date: c, from: kcal, to: next, maintenance: mm.kcal, perWeek: mm.trend.perWeek, want: Math.round(want), tooFast })
+    kcal = next
+  }
+  return { kcal, start: entry.from, startKcal: entry.kcal, reviews, nextReview: addDays(entry.from, AUTO_STEP_DAYS * (reviews.length + 1)) }
 }
 
 // ---------- trend from the logs ----------

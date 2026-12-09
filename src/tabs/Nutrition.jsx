@@ -90,11 +90,13 @@ function Targets({ state, update, showToast, targets: t, profile, onEdit }) {
   const [kcal, setKcal] = useState('')
   if (!t) return null
   const mm = g?.maintenance
-  const applyCal = (v) => {
-    update((s) => ({ ...s, profile: setCalorieTarget(s.profile, v) }))
+  const applyCal = (v, auto = false) => {
+    update((s) => ({ ...s, profile: setCalorieTarget(s.profile, v, todayKey(), auto) }))
     setEditCal(false); setKcal('')
-    showToast(v ? `Calorie target ${v} from today` : 'Back to the formula target from today')
+    showToast(!v ? 'Back to the formula target from today' : auto ? `Auto-adjust started at ${v}` : `Calorie target ${v} from today`)
   }
+  const a = t.auto
+  const lastReview = a?.reviews?.filter((r) => r.maintenance != null).slice(-1)[0]
   let goalMain = '-', goalSub = ''
   if (g?.reached) { goalMain = 'Reached'; goalSub = 'Trend weight is at goal' }
   else if (g?.date) { goalMain = fmtDate(g.date, LONG); goalSub = `about ${g.weeks} weeks` }
@@ -104,7 +106,7 @@ function Targets({ state, update, showToast, targets: t, profile, onEdit }) {
     <section className="card">
       <div className="card-head"><h2>Daily targets</h2><button className="btn sm ghost" onClick={onEdit}>Edit profile</button></div>
       <div className="stat-row">
-        <div><div className="eyebrow">Calories{t.custom ? ' (custom)' : ''}</div><div className="stat accent">{t.calories}<small>kcal</small></div></div>
+        <div><div className="eyebrow">Calories{a ? ' (auto)' : t.custom ? ' (custom)' : ''}</div><div className="stat accent">{t.calories}<small>kcal</small></div></div>
         <div><div className="eyebrow">Protein</div><div className="stat teal">{t.protein}<small>g</small></div></div>
         <div><div className="eyebrow">Carbs</div><div className="stat">{t.carbs}<small>g</small></div></div>
         <div><div className="eyebrow">Fat</div><div className="stat">{t.fat}<small>g</small></div></div>
@@ -122,6 +124,7 @@ function Targets({ state, update, showToast, targets: t, profile, onEdit }) {
         <div style={{ fontSize: 22, fontWeight: 700, marginTop: 2 }}>{goalMain}</div>
         {goalSub && <div className="small faint" style={{ marginBottom: 4 }}>{goalSub}</div>}
         <div className="tiny faint" style={{ lineHeight: 1.5 }}>
+          {g?.trend && g.trend.perWeek < -0.0075 * g.trend.trendWeight && <b className="rose" style={{ display: 'block', marginBottom: 4 }}>You're losing faster than 0.75% of bodyweight a week. That risks muscle and training quality; eat 100 to 200 kcal more.</b>}
           {g?.basis === 'trend' && `From your actual trend: ${signed(g.perWeek)} kg/week over the last 4 weeks (${g.trend.n} weigh-ins), trend weight ${g.trend.trendWeight.toFixed(1)} kg. Updates every time you log a weight.`}
           {g?.basis === 'plan' && `Your weight has been flat for 4 weeks, so this assumes you average ${t.calories} kcal from now: against your measured maintenance of ${mm.kcal}, that is about ${signed(g.perWeek)} kg/week. Provisional: this switches to your real trend once the scale starts moving.`}
           {g?.basis === 'stalled' && (mm ? `Your 4-week trend is ${signed(g.trend.perWeek)} kg/week and your target of ${t.calories} is at or above your measured maintenance (${mm.kcal}), so there is no date to show. Lower the target below.` : `Your 4-week trend is ${g.trend ? signed(g.trend.perWeek) : '0'} kg/week. Log calories on most days so the app can measure your maintenance.`)}
@@ -136,6 +139,12 @@ function Targets({ state, update, showToast, targets: t, profile, onEdit }) {
           </div>
           {!editCal && <button className="btn sm ghost" onClick={() => { setKcal(String(t.calories)); setEditCal(true) }}>Set calorie target</button>}
         </div>
+        {a && (
+          <div className="small" style={{ marginTop: 8, lineHeight: 1.5 }}>
+            <b>Auto-adjusting.</b> Started at {a.startKcal} on {fmtDate(a.start)}; next review <b>{fmtDate(a.nextReview)}</b>.
+            {lastReview ? ` Last review (${fmtDate(lastReview.date)}): ${lastReview.from} to ${lastReview.to} kcal, from a measured maintenance of ${lastReview.maintenance} and a trend of ${signed(lastReview.perWeek)} kg/week.` : ' No reviews yet.'}
+          </div>
+        )}
         {mm && <div className="tiny faint" style={{ marginTop: 4, lineHeight: 1.5 }}>Last 4 weeks: you averaged {mm.avgIntake.toLocaleString()} kcal on {mm.logs} logged days and your weight moved {signed(mm.trend.perWeek)} kg/week. Eating about 250 to 400 below this number loses roughly 0.25 to 0.35 kg a week.</div>}
         {editCal && (
           <div style={{ marginTop: 10 }}>
@@ -144,11 +153,12 @@ function Targets({ state, update, showToast, targets: t, profile, onEdit }) {
               <span className="unit">kcal / day</span>
             </div>
             <div className="btn-row" style={{ marginTop: 10 }}>
-              <button className="btn sm primary" disabled={!(+kcal >= 1200)} onClick={() => applyCal(+kcal)}>Use from today</button>
+              <button className="btn sm primary" disabled={!(+kcal >= 1200)} onClick={() => applyCal(+kcal, true)}>Auto-adjust from this</button>
+              <button className="btn sm ghost" disabled={!(+kcal >= 1200)} onClick={() => applyCal(+kcal)}>Keep it fixed</button>
               {t.custom && <button className="btn sm ghost" onClick={() => applyCal(null)}>Back to formula ({t.formulaCalories})</button>}
               <button className="btn sm ghost" onClick={() => setEditCal(false)}>Cancel</button>
             </div>
-            <p className="tiny faint" style={{ marginTop: 8 }}>Applies from today onward. Earlier days on the Streak calendar keep the target they had. Protein stays the same; fat and carbs rescale.</p>
+            <p className="tiny faint" style={{ marginTop: 8 }}>Applies from today onward; earlier days on the Streak calendar keep the target they had. Auto-adjust reviews every 2 weeks and moves at most 100 kcal at a time toward your measured maintenance minus a deficit for about 0.5% of bodyweight a week, never below your BMR ({t.BMR}) or above formula maintenance ({t.maintenance}). If you lose faster than 0.75% of bodyweight a week it moves up instead. Protein stays the same; fat and carbs rescale.</p>
           </div>
         )}
       </div>
@@ -156,9 +166,9 @@ function Targets({ state, update, showToast, targets: t, profile, onEdit }) {
         <summary className="small accent">How these are calculated</summary>
         <div className="note" style={{ marginTop: 10, lineHeight: 1.6 }}>
           <b>Resting energy (BMR) {t.BMR} kcal</b>: Mifflin-St Jeor equation, the most accurate of the common formulas in validation studies. <br />
-          <b>Formula maintenance {t.maintenance} kcal</b>: BMR x activity multiplier ({ACTIVITY.find((a) => a.key === profile.activity)?.mult}) plus a 150 kcal average for the lifting program. Formulas can be off by 10 to 20% for an individual, which is why the app also measures maintenance from your logs. <br />
+          <b>Formula maintenance {t.maintenance} kcal</b>: BMR x activity multiplier ({ACTIVITY.find((x) => x.key === profile.activity)?.mult}). The multiplier already includes regular exercise; until Dec 9, 2026 the app added another 150 kcal for lifting, which counted it twice. Formulas can be off by 10 to 20% for an individual, which is why the app also measures maintenance from your logs. <br />
           <b>Maintenance from your logs</b>: average logged calories over the last 28 days minus the energy in your weight change (about 7,700 kcal per kg). If you averaged 1,750 kcal and lost 0.3 kg a week, you burn about 1,750 + 0.3 x 7,700 / 7 = 2,080. It reflects your real activity and any consistent under-logging. Water shifts (a salty weekend, a new medication, a hard leg day) can skew it by 100 to 200 kcal for a couple of weeks, so treat it as a guide, not an exact number. <br />
-          <b>Calories</b>: {t.custom ? `your custom target of ${t.calories} (the formula would give ${t.formulaCalories}).` : `formula maintenance minus a deficit sized for about ${(t.rate * 100).toFixed(2)}% of bodyweight per week (Helms, Aragon and Fitschen 2014: 0.5 to 1% per week preserves muscle best), capped at 25% of maintenance and never below BMR.`} <br />
+          <b>Calories</b>: {a ? `auto-adjusting, now ${t.calories}. Every 2 weeks the app compares your target with measured maintenance minus a deficit for about 0.5% of bodyweight a week and moves toward it by at most 100 kcal, staying between your BMR and formula maintenance (${t.maintenance}). It never goes more than 20% below measured maintenance, and moves up if you lose faster than 0.75% of bodyweight a week. Small steps keep one noisy fortnight (a water shift, a holiday) from swinging the number.` : t.custom ? `your custom target of ${t.calories} (the formula would give ${t.formulaCalories}).` : `formula maintenance minus a deficit sized for about ${(t.rate * 100).toFixed(2)}% of bodyweight per week (Helms, Aragon and Fitschen 2014: 0.5 to 1% per week preserves muscle best), capped at 25% of maintenance and never below BMR.`} <br />
           <b>Time to goal</b>: a straight line fitted through every morning weigh-in from the last 28 days gives your trend weight and your actual rate. A fitted line is much steadier than comparing two days (daily weight swings 0.5 to 1.5 kg) but still reacts within a month. Date = today + (trend weight - goal weight) / weekly rate. If the trend is flat, the app estimates from your calorie target against measured maintenance instead, and says so. <br />
           <b>Protein {t.protein} g</b>: 2.5 g per kg of lean mass (you carry about {t.lbm.toFixed(1)} kg). Helms 2014 recommends 2.3 to 3.1 g/kg lean mass in a deficit; Morton et al. (2018) found gains plateau past about 1.6 to 2.2 g/kg bodyweight when not dieting. <br />
           <b>Fat {t.fat} g</b>: 25% of calories, inside the recommended 15 to 30% band. <b>Carbs {t.carbs} g</b> fill the rest to fuel training. <br />
